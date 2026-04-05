@@ -1,0 +1,89 @@
+# VibeCheck — AI Code Auditor
+# Automatically scans your code for security vulnerabilities,
+# leaked secrets, PII exposure, and code smells on every push.
+#
+# Drop this file in: .github/workflows/vibecheck.yml
+
+name: VibeCheck Audit
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  vibecheck:
+    name: Security Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Install VibeCheck
+        run: |
+          git clone https://github.com/Arun07AK/vibecheck.git /tmp/vibecheck
+          cd /tmp/vibecheck/server && npm install --production
+
+      - name: Run VibeCheck Scan
+        run: |
+          cd /tmp/vibecheck/server && node -e "
+            const { initDB } = require('./db/database');
+            const db = initDB();
+            const secretScanner = require('./scanners/secretScanner');
+            const depScanner = require('./scanners/depScanner');
+            const piiScanner = require('./scanners/piiScanner');
+            const codeSmellScanner = require('./scanners/codeSmellScanner');
+
+            (async () => {
+              const repoPath = process.env.GITHUB_WORKSPACE;
+              const [secrets, deps, pii, smells] = await Promise.all([
+                secretScanner.scan(repoPath),
+                depScanner.scan(repoPath),
+                piiScanner.scan(repoPath),
+                codeSmellScanner.scan(repoPath),
+              ]);
+              const issues = [...secrets, ...deps, ...pii, ...smells];
+              let score = 100;
+              for (const i of issues) {
+                if (i.severity === 'CRITICAL') score -= 15;
+                else if (i.severity === 'HIGH') score -= 8;
+                else if (i.severity === 'MEDIUM') score -= 3;
+                else score -= 1;
+              }
+              score = Math.max(0, score);
+              const verdict = score >= 70 ? 'GO' : score >= 40 ? 'WARNING' : 'NO-GO';
+
+              console.log('\n===== VibeCheck Report =====');
+              console.log('Score: ' + score + '/100 — ' + verdict);
+              console.log('Issues: ' + issues.length);
+              console.log('  CRITICAL: ' + issues.filter(i => i.severity === 'CRITICAL').length);
+              console.log('  HIGH: ' + issues.filter(i => i.severity === 'HIGH').length);
+              console.log('  MEDIUM: ' + issues.filter(i => i.severity === 'MEDIUM').length);
+              console.log('  LOW: ' + issues.filter(i => i.severity === 'LOW').length);
+              console.log('============================\n');
+
+              if (issues.length > 0) {
+                for (const i of issues) {
+                  console.log('[' + i.severity + '] ' + i.title + ' — ' + (i.filePath || 'N/A') + ':' + (i.lineNumber || '?'));
+                }
+              }
+
+              if (score < 40) {
+                console.log('\n❌ VibeCheck FAILED — score below 40');
+                process.exit(1);
+              } else {
+                console.log('\n✅ VibeCheck PASSED');
+              }
+            })();
+          "
+
+      - name: Upload Results
+        if: always()
+        run: echo "VibeCheck scan complete. Check logs above for details."
